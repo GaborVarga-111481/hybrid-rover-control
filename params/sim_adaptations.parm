@@ -1,7 +1,8 @@
 # Simulation adaptations, applied on top of vehicle.param in every case.
+# ArduRover 4.6.3 names; on 4.7+ the two SIM_GPS_ parameters are SIM_GPS1_TYPE and SIM_GPS1_HDG.
 GPS1_TYPE 5
-SIM_GPS1_TYPE 5
-SIM_GPS1_HDG 1
+SIM_GPS_TYPE 5
+SIM_GPS_HDG 1
 GPS_AUTO_CONFIG 0
 SERVO1_FUNCTION 26
 SERVO3_FUNCTION 70

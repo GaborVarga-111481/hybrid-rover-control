@@ -3,18 +3,18 @@ SITL tests for the hybrid control logic of the thesis vehicle.
 
 Tested, unmodified:  scripts/main.lua  (hybrid control logic, upper layer)
                      scripts/arm-disarm.lua  (RC6 arm/disarm toggle)
-Test IDs follow the thesis tables 6.14 - 6.18.
+Test IDs follow the thesis tables 6.1 - 6.6.
 
 How the parts of the real vehicle are replaced:
   * Pi (lower layer)   FakePi below: speaks the real PI_STATUS / ARDU_STATUS
                        frames on SITL's simulated CAN bus (UDP multicast).
-                       It also contains a model of the Pi's brake (table 5.11).
+                       It also contains a model of the Pi's brake (table 5.8).
   * RC transmitter     autotest RC input (SITL RC UDP port), RC loss = SIM_RC_FAIL=1
   * GNSS               SITL NMEA GNSS with heading (HDT) instead of the UM982
   * ELRS telemetry     the real elrs_custom_telem module, wrapped by a spy that
                        mirrors the values main.lua hands it as NAMED_VALUE_FLOAT
 
-Vehicle parameters come from HYBRID_PARAMS (default ~/p.param, thesis table 5.13).
+Vehicle parameters come from HYBRID_PARAMS (default ~/p.param, thesis table 5.10).
 
 Results are appended as JSON lines to HYBRID_RESULTS (default
 ./hybrid_results.jsonl); render them with rover_hybrid_report.py.
@@ -69,11 +69,15 @@ BASE_RC = {1: 1500, 2: 1500, 3: 1500, 4: 1500, 5: 1000, 6: 1000, 7: REVERSE_OFF_
 
 TICK = 0.3                  # main.lua UPDATE_MS
 PI_BRAKE_DELAY = float(os.environ.get('HYBRID_PI_BRAKE_DELAY', 1.0))   # thesis 6.2: brake reaction ~1 s
-PI_TIMEOUT = 3.0            # table 5.11: no ARDU_STATUS for 3 s -> brake
+PI_TIMEOUT = 3.0            # table 5.8: no ARDU_STATUS for 3 s -> brake
 PI_PERIOD = float(os.environ.get('HYBRID_PI_PERIOD', 0.05))   # PI_STATUS period (assumed 20 Hz)
 # optional: run a copy of main.lua with a different BRAKE_ECHO_MS (the original file is not changed)
 ECHO_MS = os.environ.get('HYBRID_ECHO_MS')
-RC_FS_TIMEOUT = 1.0         # vehicle parameter RC_FS_TIMEOUT: RC loss is detected after this
+# RC loss is detected after RC_FS_TIMEOUT (ArduRover 4.7+). Rover 4.6 has no such
+# parameter and uses a fixed 0.5 s; see AutoTestRoverHybrid.rc_fs_timeout().
+RC_LOSS_DETECT_46 = 0.5
+# optional: run another ArduRover SITL binary, e.g. one built from the Rover-4.6.3 tag
+HYBRID_BINARY = os.environ.get('HYBRID_BINARY')
 
 # Parameters that cannot be simulated as on the vehicle.  Everything else is
 # taken from the vehicle parameter file unchanged.
@@ -203,7 +207,7 @@ class FakePi:
     All timing uses the simulated clock, so the model behaves the same at any
     speedup.
 
-    Brake model (table 5.11 / section 4.5.1):
+    Brake model (table 5.8 / section 4.4.1):
       joystick active          -> brake follows the joystick brake button only
       no ARDU_STATUS for 3 s   -> brake
       otherwise                -> brake if (request and not go_home)
@@ -558,8 +562,18 @@ APPID = {'HBRK': 0x500E, 'MOTOR_TEMP': 0x500F, 'GPSOK': 0x5010, 'LCTRL': 0x5011,
 
 class AutoTestRoverHybrid(rover.AutoTestRover):
 
+    def __init__(self, binary, *args, **kwargs):
+        if HYBRID_BINARY:
+            binary = os.path.abspath(HYBRID_BINARY)
+        super().__init__(binary, *args, **kwargs)
+
+    def rc_fs_timeout(self):
+        '''seconds without RC frames before ArduRover declares the RC failsafe'''
+        value = getattr(self, 'vehicle_param_values', {}).get('RC_FS_TIMEOUT')
+        return float(value) if value is not None else RC_LOSS_DETECT_46
+
     def default_speedup(self):
-        return 10
+        return int(os.environ.get('HYBRID_SPEEDUP', 10))
 
     def log_name(self):
         return "RoverHybrid"
@@ -588,6 +602,10 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
                 f.write('%s %s\n' % (k, vehicle[k]))
         sim = dict(SIM_ADAPTATIONS)
         sim['SIM_GPS1_ENABLE'] = 1 if gps else 0
+        # the same settings under their ArduPilot 4.6 names (each version ignores the other's)
+        sim['SIM_GPS_TYPE'] = sim['SIM_GPS1_TYPE']
+        sim['SIM_GPS_HDG'] = sim['SIM_GPS1_HDG']
+        sim['SIM_GPS_DISABLE'] = 0 if gps else 1
         spath = os.path.abspath('hybrid_sim.parm')
         with open(spath, 'w') as f:
             for k, v in sim.items():
@@ -669,7 +687,8 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
         if elrs_port is not None:
             # the ELRS receiver on SERIAL2 is the only RC input, as on the vehicle
             extra = dict(extra_params or {})
-            extra['RC_PROTOCOLS'] = 512     # CRSF only: SITL's own RC input would win detection
+            # CRSF only: SITL's own RC input would win detection
+            extra['RC_PROTOCOLS'] = int(os.environ.get('HYBRID_RC_PROTOCOLS', 512))
             path = os.path.abspath('hybrid_elrs.parm')
             with open(path, 'w') as f:
                 for k, v in extra.items():
@@ -1030,12 +1049,12 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
         self.check(desc, ok, 'last ARDU_STATUS hb=%s home=%s' % (f[1], f[2]) if f else 'no frame')
 
     # ------------------------------------------------------------------
-    # Table 6.14: disarmed vehicle and on-board joystick
+    # Table 6.1: disarmed vehicle and on-board joystick
     # ------------------------------------------------------------------
 
     def T01_DisarmedHandbrake(self):
         '''T1: disarmed vehicle requests the handbrake, no go-home'''
-        with self.case('T1', '6.14', 'Disarmed vehicle',
+        with self.case('T1', 'joy', 'Disarmed vehicle',
                        'Handbrake request (HBRK) active, vehicle held by the handbrake; no go-home flag.'):
             self.boot()
             t0 = self.spin(4)
@@ -1047,7 +1066,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T02_DisarmedRCLoss(self):
         '''T2: no go-home after RC loss while disarmed'''
-        with self.case('T2', '6.14', 'Disarmed vehicle, RC lost (GNSS ok)',
+        with self.case('T2', 'joy', 'Disarmed vehicle, RC lost (GNSS ok)',
                        'No return-to-home after RC loss, handbrake stays engaged.'):
             self.boot()
             t0 = self.rc_lose()
@@ -1060,7 +1079,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T03_JoystickForcesHold(self):
         '''T3: joystick activation forces Hold from MANUAL, AUTO and SmartRTL'''
-        with self.case('T3', '6.14', 'Armed, MANUAL / AUTO / SmartRTL, joystick activated',
+        with self.case('T3', 'joy', 'Armed, MANUAL / AUTO / SmartRTL, joystick activated',
                        'Vehicle switches to HOLD (running AUTO or SmartRTL aborted), LCTRL = 1; joystick has control.'):
             self.boot()
             self.arm()
@@ -1090,7 +1109,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T04_JoystickBlocksRCModeChange(self):
         '''T4: RC mode changes are overridden while the joystick is active'''
-        with self.case('T4', '6.14', 'Armed, HOLD, joystick active, RC ok',
+        with self.case('T4', 'joy', 'Armed, HOLD, joystick active, RC ok',
                        'RC operator mode change has no effect, upper layer restores HOLD every cycle.'):
             self.boot()
             self.arm()
@@ -1112,7 +1131,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T05_JoystickOwnsHandbrake(self):
         '''T5: while the joystick is active its button controls the brake'''
-        with self.case('T5', '6.14', 'Armed, HOLD, joystick active, handbrake from the joystick button',
+        with self.case('T5', 'joy', 'Armed, HOLD, joystick active, handbrake from the joystick button',
                        'The joystick button controls the handbrake, the RC handbrake switch has no effect.',
                        coverage='SITL + Pi model'):
             self.boot()
@@ -1155,7 +1174,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T06_HoldAfterJoystickRelease(self):
         '''T6: HOLD persists after joystick release until operator selects a mode'''
-        with self.case('T6', '6.14', 'Armed, HOLD, joystick released, RC ok',
+        with self.case('T6', 'joy', 'Armed, HOLD, joystick released, RC ok',
                        'After release the vehicle stays in HOLD with the handbrake until the RC operator selects another mode.'):
             self.boot()
             self.arm()
@@ -1182,7 +1201,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T07_JoystickBlocksFailsafe(self):
         '''T7: no failsafe go-home while the joystick is active'''
-        with self.case('T7', '6.14', 'Armed, HOLD, joystick active, RC lost (GNSS ok)',
+        with self.case('T7', 'joy', 'Armed, HOLD, joystick active, RC lost (GNSS ok)',
                        'While the joystick is active the failsafe does not start return-to-home.'):
             self.boot()
             self.arm()
@@ -1204,7 +1223,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T08_FailsafeAfterJoystickRelease(self):
         '''T8: RC lost during joystick use, failsafe 2 s after release'''
-        with self.case('T8', '6.14', 'Armed, HOLD, joystick released after RC was lost during its use (GNSS ok)',
+        with self.case('T8', 'joy', 'Armed, HOLD, joystick released after RC was lost during its use (GNSS ok)',
                        'If RC was lost while the joystick was in use, SmartRTL starts 2 s after the joystick is released.'):
             self.boot()
             self.arm()
@@ -1229,7 +1248,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T09_JoystickDuringReturn(self):
         '''T9: joystick during failsafe return: HOLD, no restart until RC returns'''
-        with self.case('T9', '6.14', 'Armed, SmartRTL (RC lost), joystick activated then released',
+        with self.case('T9', 'joy', 'Armed, SmartRTL (RC lost), joystick activated then released',
                        'HOLD on activation; after release the vehicle stays in HOLD until RC returns, return-to-home does not restart.'):
             self.boot()
             self.arm()
@@ -1254,7 +1273,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T10_RCReturnJoystickKeepsControl(self):
         '''T10: RC returns while the joystick is active'''
-        with self.case('T10', '6.14', 'Armed, HOLD, joystick active, RC returns',
+        with self.case('T10', 'joy', 'Armed, HOLD, joystick active, RC returns',
                        'When RC returns the joystick keeps control, the vehicle stays in HOLD.'):
             self.boot()
             self.arm()
@@ -1271,7 +1290,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T11_EarlierJoystickHoldDoesNotBlockFailsafe(self):
         '''T11: HOLD left over from joystick use does not block the failsafe'''
-        with self.case('T11', '6.14', 'Armed, HOLD from earlier joystick use, RC lost (GNSS ok)',
+        with self.case('T11', 'joy', 'Armed, HOLD from earlier joystick use, RC lost (GNSS ok)',
                        'The HOLD left by earlier joystick use does not block the failsafe: SmartRTL after 2 s.'):
             self.boot()
             self.arm()
@@ -1291,12 +1310,12 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
             self.check('go_home=1 sent to the Pi', th is not None)
 
     # ------------------------------------------------------------------
-    # Table 6.15: handbrake and HOLD with RC link
+    # Table 6.2: handbrake and HOLD with RC link
     # ------------------------------------------------------------------
 
     def T12_HoldRequestsBrake(self):
         '''T12: HOLD requests the handbrake'''
-        with self.case('T12', '6.15', 'Armed, HOLD, RC ok',
+        with self.case('T12', 'hb', 'Armed, HOLD, RC ok',
                        'In HOLD the handbrake request is active and the brake is engaged.'):
             self.boot()
             self.arm()
@@ -1313,8 +1332,8 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T13_LeavingHoldReleasesBrake(self):
         '''T13: leaving HOLD releases the brake and does not fall back into HOLD'''
-        with self.case('T13', '6.15', 'Armed, HOLD, operator selects MANUAL / AUTO / SmartRTL',
-                       'Handbrake releases and the vehicle does not return to HOLD (Pi brake report treated as echo for 1.5 s).'):
+        with self.case('T13', 'hb', 'Armed, HOLD, operator selects MANUAL / AUTO / SmartRTL',
+                       'Handbrake releases and the vehicle does not return to HOLD (Pi brake report treated as echo for 2.5 s).'):
             self.boot()
             self.arm()
             self.drive_out()
@@ -1340,7 +1359,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T14_RCHandbrakeForcesHold(self):
         '''T14: RC handbrake switch forces HOLD from AUTO and SmartRTL'''
-        with self.case('T14', '6.15', 'Armed, AUTO / SmartRTL, RC handbrake switch engaged',
+        with self.case('T14', 'hb', 'Armed, AUTO / SmartRTL, RC handbrake switch engaged',
                        'Engaging the RC handbrake switch immediately switches to HOLD.'):
             self.boot()
             self.arm()
@@ -1362,7 +1381,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T15_PiHandbrakeForcesHold(self):
         '''T15: activating the joystick and its brake button forces Hold from AUTO and SmartRTL'''
-        with self.case('T15', '6.15', 'Armed, AUTO / SmartRTL, joystick activated and its handbrake button pressed',
+        with self.case('T15', 'hb', 'Armed, AUTO / SmartRTL, joystick activated and its handbrake button pressed',
                        'The vehicle switches to HOLD, the brake follows the joystick button.',
                        coverage='SITL + Pi model'):
             self.boot()
@@ -1390,7 +1409,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T16_HandbrakeBlocksAutoModes(self):
         '''T16: with the RC handbrake engaged AUTO / SmartRTL selection is ineffective'''
-        with self.case('T16', '6.15', 'Armed, HOLD, RC handbrake engaged, operator selects AUTO / SmartRTL',
+        with self.case('T16', 'hb', 'Armed, HOLD, RC handbrake engaged, operator selects AUTO / SmartRTL',
                        'Selecting AUTO or SmartRTL has no effect, the vehicle stays in HOLD.'):
             self.boot()
             self.arm()
@@ -1415,7 +1434,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T17_ManualHandbrakeToggle(self):
         '''T17: handbrake can be toggled in MANUAL without a mode change'''
-        with self.case('T17', '6.15', 'Armed, MANUAL, RC handbrake engaged and released',
+        with self.case('T17', 'hb', 'Armed, MANUAL, RC handbrake engaged and released',
                        'In MANUAL the handbrake can be engaged and released, the mode does not change.'):
             self.boot()
             self.arm()
@@ -1436,7 +1455,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T18_HoldKeepsBrakeAfterSwitchRelease(self):
         '''T18: releasing the RC handbrake in HOLD keeps the brake until a mode change'''
-        with self.case('T18', '6.15', 'Armed, HOLD, RC handbrake switch released',
+        with self.case('T18', 'hb', 'Armed, HOLD, RC handbrake switch released',
                        'After releasing the switch the brake stays engaged because of HOLD; the vehicle starts only after a mode change.'):
             self.boot()
             self.arm()
@@ -1459,7 +1478,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
             self.check_last_frame('after selecting MANUAL: hb=0', req=False)
 
     # ------------------------------------------------------------------
-    # Table 6.16: RC loss and failsafe
+    # Table 6.3: RC loss and failsafe
     # ------------------------------------------------------------------
 
     def _failsafe_return(self, name, t0, expect_drive=True):
@@ -1489,7 +1508,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T19_FailsafeReturn(self):
         '''T19: RC loss starts SmartRTL after 2 s and releases the brake'''
-        with self.case('T19', '6.16', 'Armed, any mode (MANUAL, HOLD), RC lost (GNSS ok)',
+        with self.case('T19', 'fs', 'Armed, any mode (MANUAL, HOLD), RC lost (GNSS ok)',
                        'SmartRTL starts after 2 s, the handbrake releases (also when starting from HOLD).'):
             for mode in (MANUAL, HOLD):
                 self.boot()
@@ -1504,7 +1523,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T20_FailsafeWithoutGNSS(self):
         '''T20: RC loss without GNSS at arming: HOLD, GPSOK=0'''
-        with self.case('T20', '6.16', 'Armed without GNSS, RC lost',
+        with self.case('T20', 'fs', 'Armed without GNSS, RC lost',
                        'HOLD after 2 s, handbrake stays engaged; GPSOK = 0 on the transmitter already after arming.'):
             self.boot(gps=False)
             self.arm()
@@ -1527,24 +1546,26 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T21_ShortRCLoss(self):
         '''T21: RC loss shorter than 2 s: no return, HOLD on reconnect'''
-        with self.case('T21', '6.16', 'Armed, MANUAL, RC lost for less than 2 s',
+        with self.case('T21', 'fs', 'Armed, MANUAL, RC lost for less than 2 s',
                        'No return-to-home; when the link returns the vehicle goes to HOLD.'):
             self.boot()
             self.arm()
             self.select_mode(MANUAL)
             self.wait_mode('MANUAL', timeout=10)
             self.spin(2)
-            # longer than RC_FS_TIMEOUT (1 s, otherwise the loss is never detected)
-            # and shorter than RC_FS_TIMEOUT + 2 s. A slow parameter set can stretch the
+            # longer than the RC loss detection time (otherwise the loss is never detected)
+            # and shorter than detection + 2 s. A slow parameter set can stretch the
             # outage into a real failsafe; such an attempt is repeated.
+            fs = self.rc_fs_timeout()
+            upper = fs + 1.4
             for attempt in range(3):
                 t0 = self.rc_lose()
-                self.spin(1.6)
+                self.spin(fs + 0.6)
                 tr = self.rc_restore()
                 th = self.wait_mode_t(HOLD, 5, tr)
                 self.spin(4)
                 t1 = self.t()
-                if tr - t0 <= 2.4:
+                if tr - t0 <= upper:
                     break
                 self.note('attempt %u discarded: the outage became %.2f s (parameter set latency)'
                           % (attempt + 1, tr - t0))
@@ -1552,16 +1573,17 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
                 self.wait_mode('MANUAL', timeout=10)
                 self.spin(2)
             self.measure('RC outage (SIM_RC_FAIL=1 duration)', tr - t0)
-            self.check('outage between 1 and 2.4 s', 1.0 < tr - t0 <= 2.4, '%.2f s' % (tr - t0))
+            self.check('outage between %.1f and %.1f s' % (fs, upper), fs < tr - t0 <= upper, '%.2f s' % (tr - t0))
             self.check('no SmartRTL', self.time_in_mode(t0, t1, SMART_RTL) == 0, self.modes_between(t0, t1))
             self.check_frames('no go-home', t0, t1, home=False)
             self.measure('RC restored -> HOLD', self.dt(tr, th))
             self.check('HOLD after the link returns', th is not None and self.mode() == HOLD, self.modes_between(t0, t1))
-            self.note('An outage shorter than RC_FS_TIMEOUT (1 s) is not seen as an RC loss at all, by ArduRover or by main.lua.')
+            self.note('An outage shorter than the RC loss detection time (%.1f s) is not seen as an RC loss at all, '
+                      'by ArduRover or by main.lua.' % fs)
 
     def T22_RCHandbrakeIgnoredOnRCLoss(self):
         '''T22: the RC handbrake switch is ignored once RC is lost'''
-        with self.case('T22', '6.16', 'Armed, HOLD, RC handbrake engaged, RC lost (GNSS ok)',
+        with self.case('T22', 'fs', 'Armed, HOLD, RC handbrake engaged, RC lost (GNSS ok)',
                        'The RC handbrake switch position is ignored: SmartRTL after 2 s, handbrake releases.'):
             self.boot()
             self.arm()
@@ -1575,7 +1597,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T23_PiHandbrakeBlocksFailsafe(self):
         '''T23: joystick active with its handbrake pressed prevents the failsafe return'''
-        with self.case('T23', '6.16', 'Armed, HOLD, joystick active with its handbrake pressed, RC lost (GNSS ok)',
+        with self.case('T23', 'fs', 'Armed, HOLD, joystick active with its handbrake pressed, RC lost (GNSS ok)',
                        'The on-board handbrake prevents return-to-home; vehicle waits in HOLD with the brake engaged.',
                        coverage='SITL + Pi model'):
             self.boot()
@@ -1602,7 +1624,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T24_RCReturnStopsReturn(self):
         '''T24: RC reconnect stops the failsafe return'''
-        with self.case('T24', '6.16', 'Armed, SmartRTL (RC lost), RC returns',
+        with self.case('T24', 'fs', 'Armed, SmartRTL (RC lost), RC returns',
                        'Return-to-home stops: HOLD with the handbrake engaged.'):
             self.boot()
             self.arm()
@@ -1620,7 +1642,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
             self.check('Pi brake engaged (model)', self.wait_until(lambda: self.pi_brake(), 3) is not None)
 
     # ------------------------------------------------------------------
-    # Table 6.17: arming script (RC channel 6)
+    # Table 6.4: arming script (RC channel 6)
     # ------------------------------------------------------------------
 
     def press(self, seconds):
@@ -1638,7 +1660,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T25_RCArm(self):
         '''T25: holding RC6 for 1 s arms'''
-        with self.case('T25', '6.17', 'Disarmed, RC6 >= 1800 us for at least 1 s',
+        with self.case('T25', 'arm', 'Disarmed, RC6 >= 1800 us for at least 1 s',
                        'Vehicle arms, "RC6: armed" message on the GCS.'):
             self.boot()
             t0 = self.press(1.6)
@@ -1650,7 +1672,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T26_RCShortPress(self):
         '''T26: a press shorter than 1 s does nothing'''
-        with self.case('T26', '6.17', 'Disarmed, RC6 >= 1800 us for less than 1 s',
+        with self.case('T26', 'arm', 'Disarmed, RC6 >= 1800 us for less than 1 s',
                        'No state change.'):
             self.boot()
             t0 = self.press(0.6)
@@ -1660,7 +1682,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T27_RCDisarm(self):
         '''T27: holding RC6 for 1 s disarms and engages the brake'''
-        with self.case('T27', '6.17', 'Armed, RC6 >= 1800 us for at least 1 s',
+        with self.case('T27', 'arm', 'Armed, RC6 >= 1800 us for at least 1 s',
                        'Vehicle disarms, handbrake engages.'):
             self.boot()
             self.arm()
@@ -1682,7 +1704,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T28_RCHeldButton(self):
         '''T28: holding the button toggles only once; reuse needs a 300 ms release'''
-        with self.case('T28', '6.17', 'Button held after the toggle',
+        with self.case('T28', 'arm', 'Button held after the toggle',
                        'No second toggle; the button works again only after being released for at least 300 ms.'):
             self.boot()
             # real time: the 0.1 s release must not be stretched by test-side latency
@@ -1710,10 +1732,10 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T29_RCArmFails(self):
         '''T29: failed arming checks are reported'''
-        with self.case('T29', '6.17', 'Disarmed, an arming check fails, RC6 held 1 s',
+        with self.case('T29', 'arm', 'Disarmed, an arming check fails, RC6 held 1 s',
                        'Arming does not happen, "RC6: arm failed" message on the GCS.'):
             self.boot()
-            # failing check: Lua checksum mismatch (also covers table 6.18)
+            # failing check: Lua checksum mismatch (also covers table 6.6, B5)
             self.set_parameter('SCR_LD_CHECKSUM', 12345)
             self.spin(1)
             t0 = self.press(1.6)
@@ -1724,7 +1746,7 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
 
     def T30_RCLostWhilePressed(self):
         '''T30: RC lost while the button is held: no toggle'''
-        with self.case('T30', '6.17', 'Button held, RC lost during the press',
+        with self.case('T30', 'arm', 'Button held, RC lost during the press',
                        'No state change.'):
             self.boot()
             self.rc(RC_ARM, 1900, wait=False)
@@ -1742,11 +1764,12 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
             self.check('still disarmed', not self.armed())
             self.check('no RC6 message', not self.text_seen('RC6:', t0))
             self.note('rc:has_valid_input() only turns false when ArduRover declares the RC failsafe, '
-                      'RC_FS_TIMEOUT (1 s) after the last frame; until then rc:get_pwm(6) returns the last '
-                      'value, so a press already held when the link drops reaches the 1 s hold time first.')
+                      '%.1f s after the last frame; until then rc:get_pwm(6) returns the last '
+                      'value, so a press already held when the link drops reaches the 1 s hold time first.'
+                      % self.rc_fs_timeout())
 
     # ------------------------------------------------------------------
-    # Reversing, RC channel 7 (passthrough to the Pi as an actuator command)
+    # Table 6.5: reversing, RC channel 7 (passthrough to the Pi as an actuator command)
     # ------------------------------------------------------------------
 
     def T31_ReverseManual(self):
@@ -1754,13 +1777,25 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
         with self.case('T31', 'rev', 'Armed, MANUAL, reverse switch operated',
                        'The lower layer drives backwards while the switch is on and forwards again when it is off.'):
             self.boot()
+            # real time: at 10x speed ArduRover 4.6 sends the DroneCAN actuator commands too
+            # rarely, so the reverse command reaches the Pi model late (not so at 1x)
+            self.set_parameter('SIM_SPEEDUP', 1)
             self.arm()
             self.select_mode(MANUAL)
             self.wait_mode_t(MANUAL, 5)
             self.spin(1)
             self.check('forward before the switch', not self.pi_reverse())
+            # SERVO_OUTPUT_RAW at 50 Hz (stream request: 4.6 refuses SET_MESSAGE_INTERVAL for it)
+            self.mav.mav.request_data_stream_send(self.sysid_thismav(), 1,
+                                                  mavutil.mavlink.MAV_DATA_STREAM_RC_CHANNELS, 50, 1)
+
+            def servo5():
+                m = self.mav.messages.get('SERVO_OUTPUT_RAW')
+                return m.servo5_raw if m is not None else None
             t0 = self.reverse_switch(True)
+            to = self.wait_until(lambda: (servo5() or 2000) < 1500, 3)
             tr = self.wait_until(self.pi_reverse, 3)
+            self.measure('switch on -> SERVO5 output reverse (autopilot)', self.dt(t0, to))
             self.measure('switch on -> Pi reverses', self.dt(t0, tr))
             self.check('Pi reverses within 0.5 s', tr is not None and tr - t0 <= 0.5, 'after %s s' % self.dt(t0, tr))
             self.spin(1)
@@ -1775,6 +1810,9 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
         with self.case('T32', 'rev', 'Armed, AUTO mission running, reverse switch operated',
                        'Reversing is only used in MANUAL: the lower layer keeps driving forwards.'):
             self.boot()
+            # real time: at 10x speed ArduRover 4.6 sends the DroneCAN actuator commands too
+            # rarely, so the reverse command reaches the Pi model late (not so at 1x)
+            self.set_parameter('SIM_SPEEDUP', 1)
             self.arm()
             # switch operated during the mission
             self.select_mode(AUTO)
@@ -1806,6 +1844,9 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
         with self.case('T33', 'rev', 'Armed, SmartRTL selected by the RC operator, reverse switch operated',
                        'The lower layer discards reversing (go_home) and keeps driving forwards.'):
             self.boot()
+            # real time: at 10x speed ArduRover 4.6 sends the DroneCAN actuator commands too
+            # rarely, so the reverse command reaches the Pi model late (not so at 1x)
+            self.set_parameter('SIM_SPEEDUP', 1)
             self.arm()
             self.drive_out()
             self.select_mode(SMART_RTL)
@@ -1824,6 +1865,9 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
         with self.case('T34', 'rev', 'Armed, MANUAL, reversing, RC lost',
                        'The failsafe return starts and the lower layer discards the held reverse command (go_home).'):
             self.boot()
+            # real time: at 10x speed ArduRover 4.6 sends the DroneCAN actuator commands too
+            # rarely, so the reverse command reaches the Pi model late (not so at 1x)
+            self.set_parameter('SIM_SPEEDUP', 1)
             self.arm()
             self.drive_out()
             self.reverse_switch(True)
@@ -1856,6 +1900,9 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
                        'The joystick keeps control of the direction; the RC reverse switch is ignored.',
                        coverage='SITL + Pi model (behaviour as specified)'):
             self.boot()
+            # real time: at 10x speed ArduRover 4.6 sends the DroneCAN actuator commands too
+            # rarely, so the reverse command reaches the Pi model late (not so at 1x)
+            self.set_parameter('SIM_SPEEDUP', 1)
             self.arm()
             self.select_mode(MANUAL)
             self.wait_mode_t(MANUAL, 5)
@@ -1870,12 +1917,12 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
             self.joystick(False)
 
     # ------------------------------------------------------------------
-    # Table 6.18: safety cases
+    # Table 6.6: safety cases
     # ------------------------------------------------------------------
 
     def S1_DisarmedJoystick(self):
-        '''6.18/1: joystick use while disarmed'''
-        with self.case('S1', '6.18', 'Disarmed, joystick used',
+        '''B1: joystick use while disarmed'''
+        with self.case('S1', 'safety', 'Disarmed, joystick used',
                        'The vehicle can be driven with the on-board joystick.',
                        coverage='SITL + Pi model (motor control is Pi-side)'):
             self.boot()
@@ -1890,8 +1937,8 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
                       'does not block it.')
 
     def S2_CANLoss(self):
-        '''6.18/2: CAN link lost'''
-        with self.case('S2', '6.18', 'CAN connection lost',
+        '''B2: CAN link lost'''
+        with self.case('S2', 'safety', 'CAN connection lost',
                        'Lower layer brakes after 3 s; upper layer treats joystick and brake flags as stale after 1 s (LCTRL = 0).',
                        coverage='SITL + Pi model'):
             self.boot()
@@ -1922,15 +1969,15 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
                       'joystick is not in use.')
 
     def S3_AutopilotOff(self):
-        '''6.18/3: autopilot switched off'''
-        with self.case('S3', '6.18', 'Autopilot module switched off',
+        '''B3: autopilot switched off'''
+        with self.case('S3', 'safety', 'Autopilot module switched off',
                        'Lower layer brakes automatically.', coverage='not testable in SITL'):
             self.note('Needs the real Pi and hardware: from the Pi\'s point of view this is the same as S4 '
                       '(ARDU_STATUS stops), the reaction itself is Pi code.')
 
     def S4_ScriptStops(self):
-        '''6.18/4: Lua script stops'''
-        with self.case('S4', '6.18', 'Lua script stops',
+        '''B4: Lua script stops'''
+        with self.case('S4', 'safety', 'Lua script stops',
                        'Lower layer brakes automatically.', coverage='SITL + Pi model'):
             self.boot()
             self.arm()
@@ -1953,8 +2000,8 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
             self.note('Scripts stopped with MAV_CMD_SCRIPTING (SCRIPTING_CMD_STOP) instead of editing main.lua.')
 
     def S5_FaultyScript(self):
-        '''6.18/5: faulty or wrong Lua script blocks arming'''
-        with self.case('S5', '6.18', 'Lua script not loaded / faulty',
+        '''B5: faulty or wrong Lua script blocks arming'''
+        with self.case('S5', 'safety', 'Lua script not loaded / faulty',
                        'Arming is not allowed.'):
             src = open(os.path.join(SCRIPTS_SRC, 'main.lua')).read()
             broken = src + '\nthis is not lua\n'
@@ -1973,11 +2020,11 @@ class AutoTestRoverHybrid(rover.AutoTestRover):
             refused = self.gcs_arm_check_fails()
             self.check('correct scripts, checks off: arming allowed (control)', refused is None, refused)
             self.note('With SCR_*_CHECKSUM = -1 a script that fails to load still blocks arming through the '
-                      'scripting error pre-arm check (ARMING_SKIPCHK keeps the SYSTEM check).')
+                      'scripting error pre-arm check (ARMING_CHECK 8192 keeps the SYSTEM check).')
 
     def S6_PowerLoss(self):
-        '''6.18/6: power loss'''
-        with self.case('S6', '6.18', 'Power supply lost',
+        '''B6: power loss'''
+        with self.case('S6', 'safety', 'Power supply lost',
                        'Handbrake engages by design (normally closed).', coverage='not testable in SITL'):
             self.note('Hardware property of the normally-closed brake; nothing to simulate.')
 

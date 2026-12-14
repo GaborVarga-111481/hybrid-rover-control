@@ -16,7 +16,8 @@ scripts/                          Lua scripts, exactly as they run on the vehicl
   arm-disarm.lua                  arming / disarming with RC channel 6 (1 s hold)
   modules/elrs_custom_telem.lua   custom telemetry to the transmitter (ELRS / CRSF)
 params/
-  vehicle.param                   ArduRover parameters of the vehicle (thesis table 5.13)
+  vehicle.param                   parameters for the vehicle, ArduRover 4.6.3 (thesis table 5.10)
+  vehicle_sim.param               the same parameters with ArduRover 4.7+ names (optional, see below)
   sim_adaptations.parm            parameters changed for the simulation (copy, see below)
 ardupilot/                        additions to an ArduPilot source tree
   Tools/autotest/rover_hybrid.py         the test suite (lower-layer model included)
@@ -66,7 +67,7 @@ reading):
 | Parameter | Vehicle | Simulation | Why |
 |---|---|---|---|
 | `GPS1_TYPE` | 25 (UM982, moving baseline) | 5 (NMEA) | The UM982 isn't simulated; SITL's NMEA GNSS with heading feeds the same EKF3 GPS-yaw path |
-| `SIM_GPS1_TYPE`, `SIM_GPS1_HDG`, `GPS_AUTO_CONFIG` | - | 5, 1, 0 | Simulated GNSS with heading |
+| `SIM_GPS_TYPE`, `SIM_GPS_HDG`, `GPS_AUTO_CONFIG` | - | 5, 1, 0 | Simulated GNSS with heading (4.7+: `SIM_GPS1_TYPE`, `SIM_GPS1_HDG`) |
 | `SERVO1_FUNCTION` | 70 (throttle) | 26 (steering) | The SITL rover model reads steering from output 1 |
 | `SERVO3_FUNCTION` | 57 (RC7 = reverse) | 70 (throttle) | ... and throttle from output 3 |
 | `SERVO5_FUNCTION` | 0 | 57 (RC7 = reverse) | Reverse moves to output 5 |
@@ -75,38 +76,61 @@ reading):
 | `SIM_ESC_TELEM` | - | 0 | No fake ESC telemetry; only the Pi's `esc.Status` |
 
 A few cases change more parameters for their own run only:
-- `SIM_GPS1_ENABLE 0`: T20, no GNSS.
-- `SIM_SPEEDUP 1`, i.e. real time: T28 and TEL1, which depend on timing.
+- `SIM_GPS_DISABLE 1` (4.7+: `SIM_GPS1_ENABLE 0`): T20, no GNSS.
+- `SIM_SPEEDUP 1`, i.e. real time: T28, T31-T35 and TEL1 (see "Real time cases").
 - `RC_PROTOCOLS 512`, CRSF only: TEL1. Otherwise SITL's own RC input wins the
   receiver detection.
-- `BATT_MONITOR 9`: the second half of TEL1, compared with the value in
-  `vehicle.param`.
+- `BATT_MONITOR 8`, then `9`: TEL1 runs once with each value. With 8 (DroneCAN
+  BatteryInfo) ArduRover finds no battery; with 9 (ESC telemetry) it reads the
+  voltage from the Pi's `esc.Status`. 9 is the vehicle's value.
 
-`vehicle.param` matches the thesis table, with one exception:
-`SCR_LD_CHECKSUM` and `SCR_RUN_CHECKSUM` are `-1`, i.e. the checksum checks are off.
-On the vehicle they hold the checksums of the installed scripts. Case S5 sets a wrong
-checksum on purpose to test the arming block.
+### Parameter files
 
-`vehicle.param` matches thesis table 5.13, with three exceptions:
-- `SCR_LD_CHECKSUM` and `SCR_RUN_CHECKSUM` are `-1`, i.e. the checksum checks are
-  off. On the vehicle they hold the checksums of the installed scripts. Cases T29 and
-  S5 set a wrong checksum on purpose to test the arming block.
-- `ARMING_SKIPCHK 1039870` instead of `ARMING_CHECK 8192`, see the next section.
+`vehicle.param` is the vehicle's parameter set for ArduRover 4.6.3: the file to load on
+the vehicle, and the file the tests load. It matches thesis table 5.10.
 
-### Firmware version
+`RC_PROTOCOLS` is 1 (all protocols). With 0 ArduRover 4.6.3 enables no RC protocol at
+all: in the simulation no RC input arrives, neither from SITL nor from the simulated
+ELRS receiver.
 
-The vehicle runs ArduRover 4.6.3; the tests were run on 4.8.0-dev. This does not affect the results:
-- every Lua function the scripts use exists in both versions;
-- of the parameters in thesis table 5.13, only `ARMING_CHECK` changed. Since 4.7 it
-  is `ARMING_SKIPCHK`.
+`SCR_LD_CHECKSUM` and `SCR_RUN_CHECKSUM` are 3187633, the checksum of `main.lua` and
+`arm-disarm.lua` as published here. If any other Lua script is on the vehicle's SD card
+(for example QuikTune), the checksums change and arming is refused with "Scripting:
+loaded CRC incorrect". To store the correct values, set `SCR_DEBUG_OPTS` to 32 once with
+the final scripts in place and reboot; ArduPilot then saves both checksums itself.
+Cases T29 and S5 set a wrong checksum on purpose to test the arming block.
+
+Loading `vehicle.param` into 4.6.3 SITL reports 46 parameters as unknown. They exist on
+the Pixhawk 6C (board heater, IOMCU, analog battery pins, SLCAN, BLHeli) or are created
+by the QuikTune script (`RTUN_*`).
+
+`vehicle_sim.param` holds the same settings with the parameter names of ArduRover 4.7
+and later (e.g. `ARMING_SKIPCHK` instead of `ARMING_CHECK`, `MAV1_*` instead of `SR0_*`).
+It is only needed to run the tests on a newer ArduPilot; see the end of this file.
+
+### RC loss detection
+
+ArduRover 4.6.3 declares RC loss 0.5 s after the last RC frame (fixed; Rover has no
+`RC_FS_TIMEOUT` parameter in 4.6). The failsafe delays in the tables include it: the
+return starts about 2.5 s after the link drops (0.5 s + the 2 s of `main.lua`).
+
+### Real time cases
+
+Most cases run at 10x simulation speed. T28, T31-T35 and TEL1 run in real time:
+- T28: the 0.1 s button release must not be stretched by test-side latency;
+- T31-T35: at 10x speed ArduRover 4.6.3 sends the DroneCAN actuator commands too
+  rarely, so the reverse command reaches the Pi model up to 2.5 s late. In real time it
+  arrives within 0.3 s;
+- TEL1: the ELRS receiver model paces its frames by the wall clock.
 
 ## Requirements
 
 - Linux; tested on Ubuntu 24.04, also under WSL2.
-- Python 3 (tested with 3.12) with `pymavlink` (tested with 2.4.49) and `pexpect`.
-  ArduPilot's prerequisites script installs everything else.
-- ArduPilot source at commit `a995235cdae0298b57379faf7df680a5fc405da7`, the version
-  the tests were run with. Newer versions will probably work but aren't tested.
+- Python 3 (tested with 3.12) with `pymavlink` (tested with 2.4.49), `pexpect` and
+  `future` (the 4.6.3 MAVLink generator needs it). ArduPilot's prerequisites script
+  installs the rest.
+- ArduPilot source at commit `a995235cdae0298b57379faf7df680a5fc405da7` for the test
+  framework (autotest), and the tag `Rover-4.6.3` for the firmware under test.
 
 ## Setup
 
@@ -121,9 +145,17 @@ Tools/environment_install/install-prereqs-ubuntu.sh -y   # once; then open a new
 cp <package>/ardupilot/Tools/autotest/rover_hybrid*.py Tools/autotest/
 git apply <package>/ardupilot/autotest_registration.patch
 
-# build the SITL rover binary (build/sitl/bin/ardurover)
+# the test framework needs a SITL build of this tree
 ./waf configure --board sitl
 ./waf rover
+
+# the firmware under test: ArduRover 4.6.3, built in a second working tree
+git worktree add ../ardupilot-4.6.3 Rover-4.6.3
+cd ../ardupilot-4.6.3
+git submodule update --init --recursive
+./waf configure --board sitl
+./waf rover                      # -> ../ardupilot-4.6.3/build/sitl/bin/ardurover
+cd ../ardupilot
 ```
 
 `<package>` is the directory of this README.
@@ -138,11 +170,12 @@ refuses to start if `./scripts` is the same folder as the script source.
 ```bash
 mkdir -p build/hybrid_run && cd build/hybrid_run
 
+export HYBRID_BINARY=../../../ardupilot-4.6.3/build/sitl/bin/ardurover  # ArduRover 4.6.3
 export HYBRID_SCRIPTS=<package>/scripts                 # Lua scripts under test
 export HYBRID_PARAMS=<package>/params/vehicle.param     # vehicle parameters
 export HYBRID_RESULTS=$PWD/results.jsonl                # results, appended per case
 
-# all cases (about 6 minutes)
+# all cases (takes about half an hour; several cases run in real time)
 python3 ../../Tools/autotest/autotest.py test.RoverHybrid
 
 # a single case, e.g. T21
@@ -160,6 +193,9 @@ Optional settings, for experiments:
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `HYBRID_BINARY` | the tree's own SITL build | ArduRover SITL binary under test |
+| `HYBRID_SPEEDUP` | 10 | Simulation speed of the cases that don't run in real time |
+| `HYBRID_RC_PROTOCOLS` | 512 (CRSF only) | `RC_PROTOCOLS` used in TEL1 |
 | `HYBRID_ECHO_MS` | value in `main.lua` (2500) | Runs a copy of `main.lua` with a different `BRAKE_ECHO_MS` |
 | `HYBRID_PI_BRAKE_DELAY` | 1.0 | Brake reaction time of the Pi model, in seconds |
 | `HYBRID_PI_PERIOD` | 0.05 | `PI_STATUS` period of the Pi model, in seconds |
@@ -168,13 +204,13 @@ Optional settings, for experiments:
 
 | Thesis table | Cases | Test names |
 |---|---|---|
-| Disarmed vehicle and on-board joystick | T1-T11 | `T01_...` - `T11_...` |
-| Handbrake and HOLD | T12-T18 | `T12_...` - `T18_...` |
-| RC loss and failsafe | T19-T24 | `T19_...` - `T24_...` |
-| Arming script (RC channel 6) | T25-T30 | `T25_...` - `T30_...` |
-| Reversing (RC channel 7) | T31-T35 | `T31_...` - `T35_...` |
-| Safety cases | B1-B6 | `S1_...` - `S6_...` (B = S) |
-| Telemetry to the transmitter | - | `TEL1_ELRSTelemetry` |
+| 6.1 Disarmed vehicle and on-board joystick | T1-T11 | `T01_...` - `T11_...` |
+| 6.2 Handbrake and HOLD | T12-T18 | `T12_...` - `T18_...` |
+| 6.3 RC loss and failsafe | T19-T24 | `T19_...` - `T24_...` |
+| 6.4 Arming script (RC channel 6) | T25-T30 | `T25_...` - `T30_...` |
+| 6.5 Reversing (RC channel 7) | T31-T35 | `T31_...` - `T35_...` |
+| 6.6 Safety cases | B1-B6 | `S1_...` - `S6_...` (B = S) |
+| Telemetry to the transmitter (not in the thesis tables) | - | `TEL1_ELRSTelemetry` |
 
 B3 (autopilot switched off) and B6 (power loss) can only be tested on the vehicle.
 S3 and S6 contain no checks, only a note, and the tables show them as N/A.
@@ -189,7 +225,16 @@ failed. The verdict of each case is in `results.jsonl` / `tables.md`.
 
 ## Results in this package
 
-`results/` is the full run made with exactly these files: 38 cases passed, 2 are
-N/A (S3, S6, vehicle-only) and 2 failed as expected (T30, T32). Timing measurements
-in the simulation (simulated time, 10x speed) vary by a few hundred milliseconds
-between runs. The limits in the checks allow for that.
+`results/` is the full run of all 42 cases (T1-T35, S1-S6, TEL1) on ArduRover 4.6.3,
+made with exactly these files: 38 cases passed, 2 are N/A (S3, S6, vehicle-only) and
+2 failed as expected (T30, T32). Timing measurements in the simulation (simulated
+time) vary by a few hundred milliseconds between runs. The limits in the checks
+allow for that.
+
+## Running on a newer ArduPilot
+
+The suite also runs on the ArduPilot tree itself (ArduRover 4.8 at the commit above):
+leave `HYBRID_BINARY` unset and set `HYBRID_PARAMS=<package>/params/vehicle_sim.param`.
+That file has the 4.7+ parameter names and `RC_FS_TIMEOUT` 0.5, so RC loss is detected
+after the same 0.5 s as on 4.6.3. A full run there gave the same verdicts (38 passed,
+2 N/A, T30 and T32 failed) and the same failsafe timings.

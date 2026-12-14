@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 '''
 Render hybrid_results.jsonl (written by rover_hybrid.py) as markdown tables
-following the thesis tables 6.14 - 6.18.
+following the thesis tables 6.1 - 6.6.
 
 usage: rover_hybrid_report.py [hybrid_results.jsonl] > results.md
 '''
@@ -10,14 +10,14 @@ import json
 import re
 import sys
 
-TABLES = [
-    ('6.14', 'Disarmed vehicle and on-board joystick (T1-T11)'),
-    ('6.15', 'Handbrake and HOLD with RC link (T12-T18)'),
-    ('6.16', 'RC loss and failsafe (T19-T24)'),
-    ('6.17', 'Arming script, RC channel 6 (T25-T30)'),
-    ('6.18', 'Safety cases'),
-    ('rev', 'Reversing, RC channel 7 (T31-T35)'),
-    ('tel', 'ELRS custom telemetry, end to end'),
+TABLES = [   # (key used in rover_hybrid.py, heading)
+    ('joy', 'Table 6.1 - Disarmed vehicle and on-board joystick (T1-T11)'),
+    ('hb', 'Table 6.2 - Handbrake and HOLD with RC link (T12-T18)'),
+    ('fs', 'Table 6.3 - RC loss and failsafe (T19-T24)'),
+    ('arm', 'Table 6.4 - Arming script, RC channel 6 (T25-T30)'),
+    ('rev', 'Table 6.5 - Reversing, RC channel 7 (T31-T35)'),
+    ('safety', 'Table 6.6 - Safety cases (B1-B6 = S1-S6)'),
+    ('tel', 'ELRS custom telemetry, end to end (TEL1, not in the thesis tables)'),
 ]
 
 
@@ -46,7 +46,7 @@ def main():
         rows = sorted([r for r in results.values() if r['table'] == table], key=key)
         if not rows:
             continue
-        out.append('### Table %s - %s\n' % (table, title))
+        out.append('### %s\n' % title)
         out.append('| ID | Situation | Expected | Result | Measured | Coverage |')
         out.append('|---|---|---|---|---|---|')
         for r in rows:
