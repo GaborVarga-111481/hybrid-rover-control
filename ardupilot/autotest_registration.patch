@@ -1,0 +1,36 @@
+diff --git a/Tools/autotest/autotest.py b/Tools/autotest/autotest.py
+index 02a544eceb..81b28a37c7 100755
+--- a/Tools/autotest/autotest.py
++++ b/Tools/autotest/autotest.py
+@@ -33,6 +33,7 @@ import examples
+ import helicopter
+ import quadplane
+ import rover
++import rover_hybrid
+ import sailboat
+ 
+ from pysim import util
+@@ -313,6 +314,7 @@ __bin_names = {
+     "LastLetterPlane": "arduplane",
+ 
+     "Rover": "ardurover",
++    "RoverHybrid": "ardurover",
+     "Tracker": "antennatracker",
+     "Helicopter": "arducopter-heli",
+     "QuadPlane": "arduplane",
+@@ -400,6 +402,7 @@ tester_class_map = {
+     "test.QuadPlaneTests1b": quadplane.AutoTestQuadPlaneTests1b, # ~11m on CI
+     "test.QuadPlaneTests1c": quadplane.AutoTestQuadPlaneTests1c, # ~11m on CI
+     "test.Rover": rover.AutoTestRover,
++    "test.RoverHybrid": rover_hybrid.AutoTestRoverHybrid,
+     "test.BalanceBot": balancebot.AutoTestBalanceBot,
+     "test.Sailboat": sailboat.AutoTestSailboat,
+     "test.Helicopter": helicopter.AutoTestHelicopter,
+@@ -1203,6 +1206,7 @@ if __name__ == "__main__":
+     ]
+ 
+     moresteps = [
++        'test.RoverHybrid',
+         'test.CopterTests1a',
+         'test.CopterTests1b',
+         'test.CopterTests1c',
